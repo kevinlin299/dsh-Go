@@ -52,6 +52,20 @@ class FrontendCompatTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             compat.specialize_html(b'<html>no head</html>')
 
+    def test_client_lookbehinds_rewritten(self):
+        self.assertEqual(len(compat.CLIENT_LOOKBEHIND), 3)
+        for name, (before, _) in compat.CLIENT_LOOKBEHIND.items():
+            source = ('var re=' + before + ';use(re)').encode()
+            out = compat.specialize_client(name, source).decode()
+            self.assertNotIn(before, out)
+            self.assertIn('Object.assign(', out)
+            self.assertIn('RegExp.prototype.exec.call', out)
+
+    def test_client_guard_is_exact(self):
+        name = next(iter(compat.CLIENT_LOOKBEHIND))
+        with self.assertRaises(ValueError):
+            compat.specialize_client(name, b'var re=/(?<=x)y/;')
+
     def test_shim_does_not_touch_login(self):
         # The shim only adds a missing standard API; no auth/transport changes.
         self.assertNotIn('token', compat.HTML_SHIM)
