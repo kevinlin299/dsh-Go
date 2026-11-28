@@ -231,6 +231,48 @@ def diagnostics_for_ios(name, original):
     return data
 
 
+def frontend_for_ios(expanded, entries, composer):
+    """Rewrite the pinned DSH Web frontend for iOS 15.x WebKit.
+
+    The frontend is served from the engine runtime, so the rewrite must land in
+    the runtime bytes (not the App bundle, which holds no frontend assets). The
+    pinned entry/vendor names are content-hashed, so discover them by glob and
+    require exactly one of each. Every input is checked against the shared
+    manifest before any rewrite, so an upstream change fails the build.
+    """
+    spec = importlib.util.spec_from_file_location(
+        'ios_frontend_compat', Path(__file__).with_name('frontend-compat.py'))
+    compat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compat)
+
+    files_dir = expanded / 'files'
+    asset_dir = files_dir / compat.ASSET_DIR
+    entries_js = sorted(asset_dir.glob('index-*.js'))
+    vendor_js = sorted(asset_dir.glob('vendor-*.js'))
+    html_path = files_dir / compat.INDEX_HTML
+    if len(entries_js) != 1 or len(vendor_js) != 1 or not html_path.is_file():
+        raise ValueError(
+            'iOS frontend assets are not unique: entry=%d vendor=%d html=%s'
+            % (len(entries_js), len(vendor_js), html_path.is_file()))
+
+    patched = {}
+    for rel, kind, source in (
+        (compat.ASSET_DIR + '/' + entries_js[0].name, 'entry', entries_js[0]),
+        (compat.ASSET_DIR + '/' + vendor_js[0].name, 'vendor', vendor_js[0]),
+    ):
+        data = source.read_bytes()
+        if entries[rel]['sha256'] != composer.digest(data) or entries[rel]['size'] != len(data):
+            raise ValueError('iOS frontend input differs from shared manifest: ' + rel)
+        patched[rel] = compat.specialize_js(kind, data)
+
+    html_data = html_path.read_bytes()
+    if (entries[compat.INDEX_HTML]['sha256'] != composer.digest(html_data)
+            or entries[compat.INDEX_HTML]['size'] != len(html_data)):
+        raise ValueError('iOS frontend index.html differs from shared manifest')
+    patched[compat.INDEX_HTML] = compat.specialize_html(html_data)
+    return patched
+
+
 def specialize(expanded, out, composer):
     expanded = expanded.resolve(strict=True)
     output = out.resolve()
@@ -243,6 +285,7 @@ def specialize(expanded, out, composer):
         raise ValueError('iOS byte encoder differs from pinned just-bash 3.6.0 input')
     manifest = json.loads((expanded / 'manifest.json').read_bytes())
     entries = {row['path']: row for row in manifest['files']}
+    frontend = frontend_for_ios(expanded, entries, composer)
     attachments = attachments_for_ios((expanded / 'files' / ATTACHMENTS).read_bytes())
     activity = {name: activity_for_ios(name, (expanded / "files" / name).read_bytes())
                 for name in ACTIVITY_EDITS}
@@ -333,6 +376,10 @@ def specialize(expanded, out, composer):
             (tree / 'files' / name).write_bytes(data)
             entries[name]['sha256'] = composer.digest(data)
             entries[name]['size'] = len(data)
+        for name, data in frontend.items():
+            (tree / 'files' / name).write_bytes(data)
+            entries[name]['sha256'] = composer.digest(data)
+            entries[name]['size'] = len(data)
         identity = composer.digest(composer.json_bytes({
             'target': 'ios', 'dsh': manifest['dshVersion'],
             'node': manifest['nodeVersion'], 'files': manifest['files'],
@@ -345,6 +392,10 @@ def specialize(expanded, out, composer):
             'schema': 1, 'runtimeVersion': manifest['runtimeVersion'],
             'inputManifestSha256': composer.digest((expanded / 'manifest.json').read_bytes()),
             'specialization': provenance['iosSpecialization'], 'archive': archive,
+            'frontendIos15Compat': {
+                'reason': 'Rewrite lookbehind/static-block syntax for WebKit 15.x; add URL.canParse shim',
+                'files': sorted(frontend),
+            },
         }))
         stage.rename(out)
 
