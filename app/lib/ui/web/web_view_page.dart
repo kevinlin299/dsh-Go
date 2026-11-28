@@ -701,6 +701,7 @@ class _WebViewPageState extends State<WebViewPage> {
               if (widget._adapt) unawaited(_injectPhoneLayout());
               if (widget.dshWeb) unawaited(_injectBackBridge());
               if (widget.dshWeb) unawaited(_injectOpenBridge());
+              if (widget.dshWeb) unawaited(_injectExternalBridge());
               if (widget.dshWeb) unawaited(_injectSidebarBridge());
               if (widget.dshWeb && widget.onSession != null) {
                 unawaited(_injectStateBridge());
@@ -734,6 +735,7 @@ class _WebViewPageState extends State<WebViewPage> {
         // Whether DSH Web's own sidebar drawer covers the page (the seat
         // marker steps aside while it does).
         if (widget.dshWeb) controller.addJavaScriptChannel('DshAppSidebar', onMessageReceived: _onSidebar),
+        if (widget.dshWeb) controller.addJavaScriptChannel('DshAppExternal', onMessageReceived: _onExternal),
       ].map((f) => f.catchError((_) {})),
     );
     if (!mounted || controller != _controller) return;
@@ -834,6 +836,25 @@ class _WebViewPageState extends State<WebViewPage> {
     } catch (_) {
       // Error page without a DOM: the next load injects again.
     }
+  }
+
+  /// Third-party popups from DSH Web (OAuth / QR sign-in) routed to the
+  /// system browser (`assets/web/dsh_web_external.js`).
+  static Future<String> _externalBridge() =>
+      _source('external', () => rootBundle.loadString('assets/web/dsh_web_external.js', cache: false));
+
+  Future<void> _injectExternalBridge() async {
+    try {
+      await _controller.runJavaScript(await _externalBridge());
+    } catch (_) {
+      // Error page without a DOM: the next load injects again.
+    }
+  }
+
+  void _onExternal(JavaScriptMessage message) {
+    final uri = Uri.tryParse(message.message);
+    if (uri == null || !(uri.hasScheme && (uri.scheme == 'https' || uri.scheme == 'http'))) return;
+    unawaited(launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false));
   }
 
   /// DSH Web's own sidebar drawer, open or folded
