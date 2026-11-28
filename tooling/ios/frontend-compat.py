@@ -54,6 +54,28 @@ STATIC_BLOCKS = (
 
 # Minimal standard-API shim injected into index.html. Only fills a gap in the
 # old engine; it never changes authentication, transport, or app logic.
+# Client modules are concatenated into the runtime plugin batch
+# (`/plugins/??...`) and executed by the page's WebKit. Three of them carry a
+# regex-literal lookbehind in their text-reference rules; those are parse
+# errors on WebKit 15.x and abort the whole batch, which is why the UI showed
+# "Failed to load plugins". These are the same rewrites that were verified
+# against a real WebKit 15.4 engine. `test()`/``exec()` are preserved because
+# overriding `exec` also drives `RegExp.prototype.test`.
+CLIENT_LOOKBEHIND = {
+    'node_modules/@deepseek-ai/dsh-client-ui-goal/lib/client.js': (
+        r'/(?<!\S)\//gu',
+        r'Object.assign(/\//gu,{exec:function(s){let m;while((m=RegExp.prototype.exec.call(this,s))!==null){if(m.index===0||/\s/u.test(s[m.index-1]))return m;this.lastIndex=m.index+1}return null}})',
+    ),
+    'node_modules/@deepseek-ai/dsh-client-ui-reference/lib/client.js': (
+        r'/(?<!\S)(@"[^"\n]+"|@[^\s]+)/gu',
+        r'Object.assign(/(@"[^"\n]+"|@[^\s]+)/gu,{exec:function(s){let m;while((m=RegExp.prototype.exec.call(this,s))!==null){if(m.index===0||/\s/u.test(s[m.index-1]))return m;this.lastIndex=m.index+1}return null}})',
+    ),
+    'node_modules/@deepseek-ai/dsh-client-ui-skill/lib/client.js': (
+        r'/(?<!\S)\/([\w-]+)(?!\S)/gu',
+        r'Object.assign(/\/([\w-]+)(?!\S)/gu,{exec:function(s){let m;while((m=RegExp.prototype.exec.call(this,s))!==null){if(m.index===0||/\s/u.test(s[m.index-1]))return m;this.lastIndex=m.index+1}return null}})',
+    ),
+}
+
 HTML_SHIM = (
     '<script data-dsh-ios15-compat="1">'
     '(function(){'
@@ -87,6 +109,18 @@ def specialize_js(name, original):
                 % (name, before[:60], count))
         text = text.replace(before, after)
     return text.encode('utf-8')
+
+
+def specialize_client(name, original):
+    """Rewrite one plugin client module for iOS 15.x WebKit."""
+    before, after = CLIENT_LOOKBEHIND[name]
+    text = original.decode('utf-8')
+    count = text.count(before)
+    if count != 1:
+        raise ValueError(
+            'iOS client edit differs from pinned input: %s %r found %d times'
+            % (name, before[:60], count))
+    return text.replace(before, after).encode('utf-8')
 
 
 def specialize_html(original):

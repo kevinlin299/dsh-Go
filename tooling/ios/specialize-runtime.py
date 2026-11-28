@@ -270,6 +270,17 @@ def frontend_for_ios(expanded, entries, composer):
             or entries[compat.INDEX_HTML]['size'] != len(html_data)):
         raise ValueError('iOS frontend index.html differs from shared manifest')
     patched[compat.INDEX_HTML] = compat.specialize_html(html_data)
+
+    # Plugin client modules are concatenated into the runtime plugin batch and
+    # executed by the page's WebKit; their lookbehind regexes abort the batch.
+    for rel, source_rel in compat.CLIENT_LOOKBEHIND.items():
+        path = files_dir / rel
+        if not path.is_file():
+            raise ValueError('iOS plugin client module is missing: ' + rel)
+        data = path.read_bytes()
+        if entries[rel]['sha256'] != composer.digest(data) or entries[rel]['size'] != len(data):
+            raise ValueError('iOS plugin client input differs from shared manifest: ' + rel)
+        patched[rel] = compat.specialize_client(rel, data)
     return patched
 
 
