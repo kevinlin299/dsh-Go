@@ -284,6 +284,28 @@ def frontend_for_ios(expanded, entries, composer):
     return patched
 
 
+def ptc_for_ios(expanded, entries, composer):
+    """Add a no-wasm fallback to the PTC executor's TypeScript stripping.
+
+    iOS V8 has no WebAssembly, so Node's WASM-backed stripTypeScriptTypes throws
+    on every run_code call. Plain JavaScript needs no stripping; let V8 parse it
+    and pass it through, so simple programs (e.g. `return 1`) run again. The
+    input is checked against the shared manifest before the edit.
+    """
+    spec = importlib.util.spec_from_file_location(
+        'ios_ptc_compat', Path(__file__).with_name('ptc-compat.py'))
+    compat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compat)
+    rel = compat.PTC_RUNTIME
+    path = expanded / 'files' / rel
+    if not path.is_file():
+        raise ValueError('iOS PTC runtime module is missing: ' + rel)
+    data = path.read_bytes()
+    if entries[rel]['sha256'] != composer.digest(data) or entries[rel]['size'] != len(data):
+        raise ValueError('iOS PTC runtime input differs from shared manifest: ' + rel)
+    return {rel: compat.specialize_ptc(data)}
+
+
 def specialize(expanded, out, composer):
     expanded = expanded.resolve(strict=True)
     output = out.resolve()
@@ -297,6 +319,7 @@ def specialize(expanded, out, composer):
     manifest = json.loads((expanded / 'manifest.json').read_bytes())
     entries = {row['path']: row for row in manifest['files']}
     frontend = frontend_for_ios(expanded, entries, composer)
+    ptc = ptc_for_ios(expanded, entries, composer)
     attachments = attachments_for_ios((expanded / 'files' / ATTACHMENTS).read_bytes())
     activity = {name: activity_for_ios(name, (expanded / "files" / name).read_bytes())
                 for name in ACTIVITY_EDITS}
@@ -335,7 +358,7 @@ def specialize(expanded, out, composer):
     relocation.update(guest_overrides)
     relocation['runtime/ios/guest/overrides.json'] = composer.json_bytes(guest_mapping)
     relocation['runtime/ohos/preload-guest.mjs'] = ("await import('../ios/guest/overrides.mjs');\n" + guest_boot).encode()
-    for name in (HELPER, PROVENANCE, ATTACHMENTS, PRELOAD, *DIAGNOSTIC_EDITS, *guest.EDITS):
+    for name in (HELPER, PROVENANCE, ATTACHMENTS, PRELOAD, *DIAGNOSTIC_EDITS, *guest.EDITS, *ptc):
         data = (expanded / 'files' / name).read_bytes()
         if entries[name]['sha256'] != composer.digest(data) or entries[name]['size'] != len(data):
             raise ValueError('iOS specialization input differs from shared manifest: ' + name)
@@ -387,7 +410,7 @@ def specialize(expanded, out, composer):
             (tree / 'files' / name).write_bytes(data)
             entries[name]['sha256'] = composer.digest(data)
             entries[name]['size'] = len(data)
-        for name, data in frontend.items():
+        for name, data in {**frontend, **ptc}.items():
             (tree / 'files' / name).write_bytes(data)
             entries[name]['sha256'] = composer.digest(data)
             entries[name]['size'] = len(data)
@@ -406,6 +429,10 @@ def specialize(expanded, out, composer):
             'frontendIos15Compat': {
                 'reason': 'Rewrite lookbehind/static-block syntax for WebKit 15.x; add URL.canParse shim',
                 'files': sorted(frontend),
+            },
+            'ptcNoWasmFallback': {
+                'reason': 'Pass plain-JS run_code programs through V8 instead of the WASM-backed TypeScript stripper (iOS V8 has no WebAssembly)',
+                'files': sorted(ptc),
             },
         }))
         stage.rename(out)
