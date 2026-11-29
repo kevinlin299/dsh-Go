@@ -303,7 +303,15 @@ def ptc_for_ios(expanded, entries, composer):
     data = path.read_bytes()
     if entries[rel]['sha256'] != composer.digest(data) or entries[rel]['size'] != len(data):
         raise ValueError('iOS PTC runtime input differs from shared manifest: ' + rel)
-    return {rel: compat.specialize_ptc(data)}
+    # Both iOS rewrites target the same module: strip fallback first, then the
+    # in-process execution path. Validate the shared input once, apply in order.
+    inproc_spec = importlib.util.spec_from_file_location(
+        'ios_ptc_inprocess', Path(__file__).with_name('ptc-inprocess.py'))
+    inproc = importlib.util.module_from_spec(inproc_spec)
+    inproc_spec.loader.exec_module(inproc)
+    if inproc.PTC_RUNTIME != rel:
+        raise ValueError('iOS PTC rewrite targets diverge')
+    return {rel: inproc.specialize_inprocess(compat.specialize_ptc(data))}
 
 
 def specialize(expanded, out, composer):
@@ -432,6 +440,10 @@ def specialize(expanded, out, composer):
             },
             'ptcNoWasmFallback': {
                 'reason': 'Pass plain-JS run_code programs through V8 instead of the WASM-backed TypeScript stripper (iOS V8 has no WebAssembly)',
+                'files': sorted(ptc),
+            },
+            'ptcInProcess': {
+                'reason': 'Run run_code programs on the main thread on iOS (jitless V8 has no WebAssembly and the virtual subprocess backend has no control pipe); other hosts keep the subprocess path',
                 'files': sorted(ptc),
             },
         }))
