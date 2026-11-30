@@ -42,16 +42,33 @@ const __dshIosInProcessRun = async (spec, bindings, config, mode) => {
     return { logs, value: encodePtcJsonWire(snapshot), sandbox };
   };
   let timer;
+  let settled = false;
+  let onAbort;
   const deadline = new Promise((_, reject) => {
-    if (spec.timeoutMs !== null) timer = setTimeout(() => reject({ kind: "timeout", message: `execution deadline reached (${spec.timeoutMs}ms)` }), spec.timeoutMs);
+    if (spec.timeoutMs !== null) timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject({ kind: "timeout", message: `execution deadline reached (${spec.timeoutMs}ms)` });
+    }, spec.timeoutMs);
   });
   const aborted = new Promise((_, reject) => {
     const signal = spec.signal;
     if (signal) {
-      if (signal.aborted) reject({ kind: "abort", message: messageOf(signal.reason) });
-      else signal.addEventListener("abort", () => reject({ kind: "abort", message: messageOf(signal.reason) }), { once: true });
+      onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject({ kind: "abort", message: messageOf(signal.reason) });
+      };
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
     }
   });
+  // A losing promise in Promise.race still rejects later (e.g. the executor's
+  // finally aborts with "run_code settled" after a successful run). Without a
+  // consumer that becomes an unhandledRejection and dsh-app-boot treats it as
+  // a fatal load failure, so attach no-op handlers unconditionally.
+  deadline.catch(() => {});
+  aborted.catch(() => {});
   const globals = Object.create(null);
   const consoleShim = Object.create(null);
   for (const level of ["log", "info", "warn", "debug", "error"]) consoleShim[level] = (...args) => admit(args.map(render).join(" "));
@@ -72,16 +89,22 @@ const __dshIosInProcessRun = async (spec, bindings, config, mode) => {
   const AsyncFunction = (async () => {}).constructor;
   const body = mode.stripTypes(spec.program);
   const program = new AsyncFunction(...Object.keys(globals), "'use strict';\\n" + body);
+  const cleanup = () => {
+    settled = true;
+    if (timer !== void 0) clearTimeout(timer);
+    const signal = spec.signal;
+    if (signal !== void 0 && signal !== null && onAbort !== void 0) signal.removeEventListener("abort", onAbort);
+  };
   try {
     const value = await Promise.race([
       Promise.resolve().then(() => program(...Object.values(globals))),
       deadline,
       aborted
     ]);
-    if (timer !== void 0) clearTimeout(timer);
+    cleanup();
     return result(void 0, value);
   } catch (error) {
-    if (timer !== void 0) clearTimeout(timer);
+    cleanup();
     if (error && typeof error === "object" && typeof error.kind === "string") return result(error);
     return result({ kind: "exception", message: error instanceof Error ? (error.stack || error.message) : String(error) });
   }
