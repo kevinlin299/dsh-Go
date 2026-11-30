@@ -69,7 +69,9 @@ final class IOSPhoneLink: NSObject, FlutterStreamHandler, @preconcurrency UIDocu
 
   func status() -> [String: Any] {
     let available: Bool
-    if #available(iOS 17.0, *) { available = core.isAvailable } else { available = false }
+    // iOS 15.5 compatibility (jailbroken): the phone-control core is a bundled
+    // Rust C ABI with no iOS 17-only API; the version gate was conservative.
+    available = core.isAvailable
     return [
       "schema": 1, "enabled": enabled, "buildAvailable": available,
       "defaultBackend": "coredevice", "xctestEnabled": xctestEnabled, "appRoutes": appRoutes,

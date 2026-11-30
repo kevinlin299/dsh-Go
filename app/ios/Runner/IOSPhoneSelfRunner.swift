@@ -352,7 +352,8 @@ final class IOSPhoneSelfRunner {
 
   private static func makeNativeClient() -> NativeClient? {
     #if DSH_PHONE_SELF_RUNNER
-    guard #available(iOS 17.0, *) else { return nil }
+    // iOS 15.5 compatibility (jailbroken): the XCTest runner client uses only
+    // the bundled Rust C ABI, no iOS 17-only API; drop the conservative gate.
     return NativeClient(start: { runId, config, pairing, sink in
       nativeCallbacks[runId] = sink
       let handle: UInt64
