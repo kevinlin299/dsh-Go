@@ -49,7 +49,7 @@ jobs:
 
   compile:
     if: ${{ !inputs.regression_only }}
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -114,7 +114,7 @@ jobs:
         run: bash ../tooling/ios/build.sh --release --no-codesign
 
   engine:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 120
     defaults:
       run:
